@@ -142,6 +142,8 @@ fun GameScreen(model: LibraryViewModel, host: Host, id: String, landscape: Boole
     val trailer = rememberTrailer(game.info.trailer.takeIf { youTube == null })
     var sheet by remember { mutableStateOf(Sheet.NONE) }
 
+    // the open game's pictures go ahead of the queue
+    LaunchedEffect(id) { model.artFirst(id) }
     // the trailer starts by itself once the page has arrived, if the user's data setting allows it
     LaunchedEffect(trailer) {
         val allowed = when (model.library.trailers) {

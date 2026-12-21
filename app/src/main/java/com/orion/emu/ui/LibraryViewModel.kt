@@ -1181,20 +1181,46 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
         lookUpMissing()
     }
 
+    private var renewals: Job? = null
+    private var stale = false
+    private var rereading: Job? = null
+
+    private fun needsPictures(g: Game) = g.id !in tried && g.id !in fetching && library.needsArt(g)
+
+    /** A game's page was opened: its pictures are fetched at once, without waiting for a turn in the queue. */
+    fun artFirst(id: String) {
+        val game = game(id) ?: return
+        if (padTo > 0 || !needsPictures(game) || (game.pending != null && game.id !in owned)) return
+        tried.add(game.id)
+        wantedArt.remove(game.id)
+        viewModelScope.launch { fetchArt(game) }
+    }
+
+    private suspend fun fetchArt(game: Game) = fetch(game.id) {
+        if (game.pending != null) owned[game.id]?.let { library.lookUpOwned(it) } else library.lookUp(game.id, game.program!!)
+    }
+
     private fun lookUpMissing() {
         // a padded debug list holds copies that are not real games
-        if (padTo > 0 || lookups?.isActive == true) return
-        lookups = viewModelScope.launch {
-            while (true) {
-                fun open(g: Game) = g.id !in tried && g.id !in fetching && library.needsArt(g)
-                // a game that is not installed waits until its tile is on screen; the installed ones are looked for at once
-                val next = games?.firstOrNull { it.id in wantedArt && open(it) } ?: games?.firstOrNull { it.pending == null && open(it) } ?: break
-                tried.add(next.id)
-                wantedArt.remove(next.id)
-                fetch(next.id) {
-                    if (next.pending != null) owned[next.id]?.let { library.lookUpOwned(it) } else library.lookUp(next.id, next.program!!)
+        if (padTo > 0) return
+        if (lookups?.isActive != true) lookups = viewModelScope.launch {
+            kotlinx.coroutines.coroutineScope {
+                // several at once, so that one slow cover does not hold up all the others
+                repeat(4) {
+                    launch {
+                        while (true) {
+                            // tiles asked for last are the ones on screen now; after them come the installed games
+                            val wanted = wantedArt.toList().asReversed().firstNotNullOfOrNull { id -> game(id)?.takeIf(::needsPictures) }
+                            val next = wanted ?: games?.firstOrNull { it.pending == null && needsPictures(it) } ?: break
+                            tried.add(next.id)
+                            wantedArt.remove(next.id)
+                            fetchArt(next)
+                        }
+                    }
                 }
             }
+        }
+        if (renewals?.isActive != true) renewals = viewModelScope.launch {
             for (game in games.orEmpty().filter { library.oldTrailer(it) && renewed.add(it.id) }) {
                 withContext(Dispatchers.IO) { runCatching { library.renewTrailer(game.id) } }
                 reload()
@@ -1216,7 +1242,20 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
         } finally {
             fetching.remove(id)
         }
-        reload()
+        reloadSoon()
+    }
+
+    /** Reads the library again shortly; pictures that arrive close together share one reading, and none overtakes another. */
+    private fun reloadSoon() {
+        stale = true
+        if (rereading?.isActive == true) return
+        rereading = viewModelScope.launch {
+            while (stale) {
+                kotlinx.coroutines.delay(150)
+                stale = false
+                reload()
+            }
+        }
     }
 
     private fun task(label: String?, work: suspend () -> Unit) {
