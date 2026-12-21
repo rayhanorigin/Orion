@@ -256,6 +256,7 @@ private fun Tall(model: LibraryViewModel, host: Host, game: Game, settings: Game
             PlayButton(model, host, game, Modifier.fillMaxWidth())
             Spacer(Modifier.height(22.dp))
             Panel(model, host, game, settings, onSheet)
+            StoreAbout(game)
         }
     }
     // once the page lies under the buttons it sinks into black behind them, without an edge
@@ -301,7 +302,7 @@ private fun Wide(model: LibraryViewModel, host: Host, game: Game, settings: Game
                 Spacer(Modifier.height(12.dp))
                 val side = rememberScrollState()
                 Column(Modifier.weight(1f).fadingEdges(side).verticalScroll(side)) {
-                    CompositionLocalProvider(LocalCard provides Color(0xA6070708)) { Panel(model, host, game, settings, onSheet) }
+                    CompositionLocalProvider(LocalCard provides Color(0xA6070708)) { Panel(model, host, game, settings, onSheet); StoreAbout(game) }
                 }
             }
         }
