@@ -150,6 +150,24 @@ object Backup {
         return out
     }
 
+    // ---- what goes in ----
+
+    /** The kinds of thing a backup holds, each of which can be left out. */
+    enum class Part(val title: String) {
+        GAMES("Games and shortcuts"), CONTAINERS("Container settings"), SETTINGS("Orion's settings"), CONTROLS("Controls")
+    }
+
+    /** The entries of [parts]. A shortcut lives in a container, so games bring the containers with them. */
+    fun only(entries: Map<String, ByteArray>, parts: Set<Part>): Map<String, ByteArray> = entries.filterKeys { name ->
+        when {
+            name.startsWith("library/") || name.endsWith(".desktop") -> Part.GAMES in parts
+            name.startsWith("containers/") -> Part.CONTAINERS in parts || Part.GAMES in parts
+            name.startsWith("settings/") -> Part.SETTINGS in parts
+            name.startsWith("profiles/") -> Part.CONTROLS in parts
+            else -> true
+        }
+    }
+
     // ---- on the phone ----
 
     fun folder(context: Context): File = File(OrionFolder(context).path(), "backup")
@@ -161,7 +179,7 @@ object Backup {
     fun summaryOf(file: File): Summary? = runCatching { file.inputStream().use { summary(read(it)) } }.getOrNull()
 
     /** Collects what a backup holds from the phone. */
-    fun snapshot(context: Context, now: Long = System.currentTimeMillis()): Map<String, ByteArray> {
+    fun snapshot(context: Context, now: Long = System.currentTimeMillis(), parts: Set<Part> = Part.values().toSet()): Map<String, ByteArray> {
         val app = context.applicationContext
         val entries = LinkedHashMap<String, ByteArray>()
         val containerIds = JSONArray()
@@ -193,12 +211,13 @@ object Backup {
         }
         val version = runCatching { app.packageManager.getPackageInfo(app.packageName, 0).versionName }.getOrNull().orEmpty()
         entries["manifest.json"] = JSONObject().put("format", FORMAT).put("created", now).put("app", version)
-            .put("containers", containerIds).put("games", gameIds).toString().toByteArray()
-        return entries
+            .put("containers", if (Part.CONTAINERS in parts || Part.GAMES in parts) containerIds else JSONArray())
+            .put("games", if (Part.GAMES in parts) gameIds else JSONArray()).toString().toByteArray()
+        return only(entries, parts)
     }
 
     /** Writes a new backup into the Orion folder and returns it. The file is complete or absent. */
-    fun create(context: Context, now: Long = System.currentTimeMillis()): File {
+    fun create(context: Context, now: Long = System.currentTimeMillis(), parts: Set<Part> = Part.values().toSet()): File {
         val folder = folder(context)
         if (!folder.isDirectory && !folder.mkdirs()) throw IOException("The Orion folder cannot be written. Allow Orion to manage files in its settings.")
         val stamp = SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(Date(now))
@@ -206,7 +225,7 @@ object Backup {
         var n = 2
         while (file.exists()) file = File(folder, "Orion-backup-$stamp-${n++}.zip")
         val part = File(folder, file.name + ".part")
-        part.outputStream().use { write(it, snapshot(context, now)) }
+        part.outputStream().use { write(it, snapshot(context, now, parts)) }
         if (!part.renameTo(file)) throw IOException("The backup could not be saved")
         // five backups are kept, so that the folder does not grow without end
         list(context).drop(5).forEach { it.delete() }
@@ -218,10 +237,11 @@ object Backup {
      * again with the current Wine and the backed-up settings. A game whose program is no longer on the phone is not restored, and one from Steam is
      * found again after signing in to Steam.
      */
-    suspend fun restore(context: Context, file: File, games: GameLibrary): Report {
+    suspend fun restore(context: Context, file: File, games: GameLibrary, parts: Set<Part> = Part.values().toSet()): Report {
         val app = context.applicationContext
-        val entries = file.inputStream().use { read(it) }
-        if (summary(entries) == null) throw IOException("This backup is from a newer Orion")
+        val all = file.inputStream().use { read(it) }
+        if (summary(all) == null) throw IOException("This backup is from a newer Orion")
+        val entries = only(all, parts)
         val report = Report()
 
         // settings
