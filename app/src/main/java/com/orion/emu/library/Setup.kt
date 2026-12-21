@@ -30,22 +30,6 @@ object Parts {
     fun same(field: String, one: String, other: String): Boolean =
         if (field in PARTED) read(field, one) == read(field, other) else one == other
 
-    /**
-     * A game keeps its own copy of a value that holds several entries. When its container's value goes from [before] to
-     * [after], the entries the game had not made its own go along. Null: nothing of the game's own is left.
-     */
-    fun follow(field: String, own: String, before: String, after: String): String? {
-        val mine = read(field, own)
-        val old = read(field, before)
-        val new = read(field, after)
-        for (part in old.keys + new.keys) {
-            if (old[part] == new[part] || (mine[part] != null && mine[part] != old[part])) continue
-            val value = new[part]
-            if (value == null) mine.remove(part) else mine[part] = value
-        }
-        return if (mine == new) null else write(field, mine)
-    }
-
     /** The stored values a game copies whole although it may want only one entry of them. */
     val PARTED = setOf("eglConfig", "dxwrapperConfig", "graphicsDriverConfig", "bcnConfig", "wincomponents", "logConfig")
 
