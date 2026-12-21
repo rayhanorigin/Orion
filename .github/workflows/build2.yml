@@ -1,4 +1,4 @@
-name: Build2
+name: Build
 
 on:
   push:
@@ -16,6 +16,10 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    env:
+      ORION_MANIFEST_URLS: https://raw.githubusercontent.com/Us5rman/Orion/beta-1/manifest/beta.json
+      ORION_MANIFEST_KEYS: beta=MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEutFKSCXNRckNNt6d1d6oang66T2WpQiqEqEWt3beC5bJBIS5VPET1LDYPQoOL6BbVVO0O41bTqF/A1B8jpOPiQ==
+      ORION_MANIFEST_CHANNEL: stable
     steps:
       - uses: actions/checkout@v4
         with:
@@ -27,80 +31,24 @@ jobs:
           distribution: 'temurin'
 
       - uses: gradle/actions/setup-gradle@v4
-        with:
-          cache-read-only: false
-
-      - name: Restore build outputs
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.gradle/caches/build-cache-1
-            app/build/intermediates
-            app/build/tmp
-          key: orion-build-${{ runner.os }}-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties', '**/src/**') }}
-          restore-keys: |
-            orion-build-${{ runner.os }}-
 
       - name: Set stable package name and version code
         run: |
           sed -i -E 's/applicationId "[^"]*"/applicationId "com.us5rman.orion"/' app/build.gradle
           sed -i -E "s/versionCode [0-9]+/versionCode ${GITHUB_RUN_NUMBER}/" app/build.gradle
 
-      - name: Prepare signing key
-        env:
-          KEYSTORE_BASE64: ${{ secrets.ORION_KEYSTORE_BASE64 }}
-          KEYSTORE_PASSWORD: ${{ secrets.ORION_KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.ORION_KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.ORION_KEY_PASSWORD }}
-        run: |
-          test -n "$KEYSTORE_BASE64" || { echo "ORION_KEYSTORE_BASE64 is not set" >&2; exit 1; }
-          test -n "$KEYSTORE_PASSWORD" || { echo "ORION_KEYSTORE_PASSWORD is not set" >&2; exit 1; }
-          test -n "$KEY_ALIAS" || { echo "ORION_KEY_ALIAS is not set" >&2; exit 1; }
-          test -n "$KEY_PASSWORD" || { echo "ORION_KEY_PASSWORD is not set" >&2; exit 1; }
-          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/orion.jks"
-          {
-            echo "storeFile=$RUNNER_TEMP/orion.jks"
-            echo "storePassword=$KEYSTORE_PASSWORD"
-            echo "keyAlias=$KEY_ALIAS"
-            echo "keyPassword=$KEY_PASSWORD"
-          } > "$RUNNER_TEMP/keystore.properties"
-          echo "KS_PASS=$KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
-          echo "KS_ALIAS=$KEY_ALIAS" >> "$GITHUB_ENV"
-          echo "K_PASS=$KEY_PASSWORD" >> "$GITHUB_ENV"
-
-      - name: Build the release APK
-        env:
-          ORION_KEYSTORE_PROPS: ${{ runner.temp }}/keystore.properties
-          ORION_MANIFEST_URLS: ${{ secrets.ORION_MANIFEST_URLS }}
-          ORION_MANIFEST_KEYS: ${{ secrets.ORION_MANIFEST_KEYS }}
-          ORION_MANIFEST_CHANNEL: ${{ vars.ORION_MANIFEST_CHANNEL || 'stable' }}
-          ORION_REPORT_URL: ${{ vars.ORION_REPORT_URL }}
-          ORION_SGDB_KEY: ${{ secrets.ORION_SGDB_KEY }}
+      - name: Build the debug APK
         run: |
           chmod +x gradlew
-          ./gradlew --parallel --build-cache assembleRelease
+          ./gradlew --parallel --build-cache assembleDebug
 
-      - name: Sign the APK with apksigner
+      - name: Package the zip
         run: |
-          APKSIGNER="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/apksigner"
-          APK="$(ls app/build/outputs/apk/release/*.apk | head -1)"
-          "$APKSIGNER" sign --ks "$RUNNER_TEMP/orion.jks" --ks-key-alias "$KS_ALIAS" \
-            --ks-pass env:KS_PASS --key-pass env:K_PASS \
-            --v2-signing-enabled true --v3-signing-enabled true "$APK"
-          "$APKSIGNER" verify --verbose "$APK"
           mkdir -p dist
-          cp "$APK" "dist/Orion-${GITHUB_RUN_NUMBER}.apk"
-
-      - name: Package the release zip
-        run: |
+          cp app/build/outputs/apk/debug/*.apk "dist/Orion-${GITHUB_RUN_NUMBER}.apk"
           cd dist
           zip -9 -q "Orion-${GITHUB_RUN_NUMBER}.zip" "Orion-${GITHUB_RUN_NUMBER}.apk"
           rm "Orion-${GITHUB_RUN_NUMBER}.apk"
-          sha256sum "Orion-${GITHUB_RUN_NUMBER}.zip" > "Orion-${GITHUB_RUN_NUMBER}.zip.sha256"
-
-      - name: Remove the key from the runner
-        if: always()
-        run: rm -f "$RUNNER_TEMP/orion.jks" "$RUNNER_TEMP/keystore.properties"
 
       - name: Upload to Actions
         uses: actions/upload-artifact@v4
