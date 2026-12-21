@@ -34,8 +34,8 @@ object ManifestStore {
         return prefs.getInt("bucket", 0)
     }
 
-    /** Whether this build knows where to look. A build without addresses or keys works only with what it brings. */
-    fun configured(): Boolean = addresses().isNotEmpty() && BuildConfig.MANIFEST_KEYS.isNotBlank()
+    /** Whether this build knows where to look. A build without an address works only with what it brings. */
+    fun configured(): Boolean = addresses().isNotEmpty()
 
     /** The manifest kept from the last time, checked again, or null. Its age does not matter: it only says what is needed. */
     fun cached(context: Context): Manifest? = try {
