@@ -105,6 +105,25 @@ private fun load(context: Context, store: String, id: String): About? {
     return fresh
 }
 
+/** The Steam game of exactly this title, for a store that says too little about its own; null when there is none. */
+private fun steamTwin(context: Context, title: String): String? {
+    fun bare(text: String) = text.lowercase().filter { it.isLetterOrDigit() }
+    val kept = File(context.cacheDir, "about/twin-${bare(title).take(80)}")
+    if (kept.isFile) return kept.readText().ifEmpty { null }
+    return runCatching {
+        val term = java.net.URLEncoder.encode(title.filter { it != '\u2122' && it != '\u00AE' }, "UTF-8")
+        val link = URL("https://store.steampowered.com/api/storesearch/?l=english&cc=US&term=$term").openConnection() as HttpURLConnection
+        link.connectTimeout = 10_000
+        link.readTimeout = 10_000
+        val body = try { link.inputStream.bufferedReader().use { it.readText() } } finally { link.disconnect() }
+        // only the same title: a near one could show another game's page
+        val id = JSONObject(body).optJSONArray("items").entries().firstOrNull { bare(it.optString("name")) == bare(title) }?.optString("id").orEmpty()
+        kept.parentFile?.mkdirs()
+        kept.writeText(id)
+        id.ifEmpty { null }
+    }.getOrNull()
+}
+
 /** The store's description and pictures, and for Steam and GOG the PC requirements. */
 @Composable
 internal fun StoreAbout(game: Game) {
@@ -119,7 +138,12 @@ internal fun StoreAbout(game: Game) {
     val id = steam ?: gog ?: epic ?: return
     val about by produceState<About?>(null, store, id) {
         value = null
-        value = withContext(Dispatchers.IO) { load(context.applicationContext, store, id) }
+        value = withContext(Dispatchers.IO) {
+            val app = context.applicationContext
+            val own = load(app, store, id)
+            if (store == Store.STEAM || !own?.text.isNullOrEmpty()) own
+            else steamTwin(app, game.name)?.let { load(app, Store.STEAM, it) } ?: own
+        }
     }
     val page = about ?: return
     var more by remember(id) { mutableStateOf(false) }
