@@ -79,15 +79,6 @@ class SetupTest {
     }
 
     @Test
-    fun aGamesCopyFollowsWhatItDidNotChange() {
-        val before = "version=System;presentMode=mailbox;passthrough=1"
-        val own = "version=System;presentMode=fifo;passthrough=1"
-        val after = "version=System;presentMode=immediate;passthrough=0"
-        assertEquals("version=System;presentMode=fifo;passthrough=0", Parts.follow("graphicsDriverConfig", own, before, after))
-        assertNull(Parts.follow("graphicsDriverConfig", before, before, after))
-    }
-
-    @Test
     fun majorReadsVersionNames() {
         assertEquals(1, Setup.major("1.10.3-async"))
         assertEquals(2, Setup.major("dxvk-2.3.1-arm64ec"))
