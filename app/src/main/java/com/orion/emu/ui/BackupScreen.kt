@@ -39,6 +39,18 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+/** A switch for each kind of thing a backup holds. */
+@Composable
+private fun PartRows(on: Set<Backup.Part>, change: (Set<Backup.Part>) -> Unit) {
+    Backup.Part.values().forEach { part ->
+        SettingRow(
+            part.title, value = if (part in on) "On" else "Off", icon = Icons.Save,
+            detail = if (part == Backup.Part.GAMES) "Their containers come with them" else null,
+            onClick = { change(if (part in on) on - part else on + part) },
+        )
+    }
+}
+
 /** Backup and restore: what a reinstall would lose, kept in the Orion folder and put back from there. */
 @Composable
 fun BackupScreen(model: LibraryViewModel, host: Host) {
@@ -48,6 +60,8 @@ fun BackupScreen(model: LibraryViewModel, host: Host) {
     var working by remember { mutableStateOf<String?>(null) }
     var chosen by remember { mutableStateOf<File?>(null) }
     var deleting by remember { mutableStateOf<File?>(null) }
+    var keep by remember { mutableStateOf(Backup.Part.values().toSet()) }
+    var bring by remember { mutableStateOf(Backup.Part.values().toSet()) }
     val found = remember(revision, model.fileAccess) {
         Backup.list(context).map { it to Backup.summaryOf(it) }
     }
@@ -66,16 +80,17 @@ fun BackupScreen(model: LibraryViewModel, host: Host) {
         LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = inner, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(18.dp)) {
             item {
                 SettingsGroup("Back up", wide) {
+                    PartRows(keep) { keep = it }
                     if (!model.fileAccess) SettingRow(
                         "Allow Orion to manage files", icon = Icons.Folder, detail = "A backup is saved in the Orion folder, which stays when Orion is uninstalled",
                         onClick = { host.requestFileAccess() },
                     ) else SettingRow(
                         if (working == "backup") "Backing up…" else "Back up now", icon = Icons.Save,
-                        detail = "Your library, container settings, Orion's settings and controls",
-                        onClick = if (working != null) null else ({
+                        detail = if (keep.isEmpty()) "Choose at least one thing above" else "Saves what is switched on above",
+                        onClick = if (working != null || keep.isEmpty()) null else ({
                             working = "backup"
                             scope.launch {
-                                val result = runCatching { withContext(Dispatchers.IO) { Backup.create(context) } }
+                                val result = runCatching { withContext(Dispatchers.IO) { Backup.create(context, parts = keep) } }
                                 working = null
                                 revision++
                                 model.message = result.fold({ "Saved ${it.name}" }, { it.message ?: "The backup could not be saved" })
@@ -96,7 +111,7 @@ fun BackupScreen(model: LibraryViewModel, host: Host) {
                             summary?.let { DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(it.created)) } ?: file.name,
                             icon = Icons.Clock,
                             detail = if (summary == null) "Not readable" else "${counted(summary.containers, "container", "containers")} · ${counted(summary.games, "game", "games")} · ${com.orion.emu.core.StringUtils.formatBytes(file.length())}",
-                            onClick = if (summary != null && working == null) ({ chosen = file }) else null,
+                            onClick = if (summary != null && working == null) ({ bring = Backup.Part.values().toSet(); chosen = file }) else null,
                         )
                     }
                 }
@@ -119,14 +134,17 @@ fun BackupScreen(model: LibraryViewModel, host: Host) {
                 Modifier.padding(horizontal = 8.dp, vertical = 4.dp), color = InkSoft, style = MaterialTheme.typography.bodyMedium,
             )
             Spacer(Modifier.height(14.dp))
+            PartRows(bring) { bring = it }
+            Spacer(Modifier.height(14.dp))
             ButtonRow {
                 GlassButton("Cancel") { chosen = null }
                 GlassButton("Delete", tint = Danger) { deleting = file; chosen = null }
                 AccentButton("Restore") {
+                    if (bring.isEmpty()) return@AccentButton
                     chosen = null
                     working = "restore"
                     scope.launch {
-                        val result = runCatching { withContext(Dispatchers.IO) { Backup.restore(context, file, GameLibrary(context)) } }
+                        val result = runCatching { withContext(Dispatchers.IO) { Backup.restore(context, file, GameLibrary(context), bring) } }
                         working = null
                         model.refresh()
                         model.message = result.fold(
@@ -136,6 +154,7 @@ fun BackupScreen(model: LibraryViewModel, host: Host) {
                                         counted(r.containersMade, "container", "containers").takeIf { r.containersMade > 0 },
                                         counted(r.gamesAdded, "game", "games").takeIf { r.gamesAdded > 0 },
                                         "settings".takeIf { r.settings > 0 },
+                                        "controls".takeIf { r.profiles > 0 },
                                     ).filterNotNull().map { Tr.t(it) }.joinToString(", ").ifEmpty { Tr.t("nothing was missing") }
                                     val line = Tr.t("Restored: {1}")
                                     append(line.replace("{1}", restored))
