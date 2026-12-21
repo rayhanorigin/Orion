@@ -113,11 +113,12 @@ android {
         // Where the signed list of downloads is (addresses separated by commas, tried in turn), which public keys may sign
         // it ("name=base64;name2=base64"), and which channel to follow. For testing they come from local.properties
         // (orionManifestUrls, orionManifestKeys, orionManifestChannel) or the environment; a release has its own, built in.
-        buildConfigField "String", "MANIFEST_URLS", "\"${System.getenv("ORION_MANIFEST_URLS") ?: localProps.getProperty("orionManifestUrls", "")}\""
-        buildConfigField "String", "MANIFEST_KEYS", "\"${System.getenv("ORION_MANIFEST_KEYS") ?: localProps.getProperty("orionManifestKeys", "")}\""
+        // this fork reads the list straight from GitHub; with no key built in, its signature is not checked
+        buildConfigField "String", "MANIFEST_URLS", "\"https://raw.githubusercontent.com/GunaCharanTeja/Orion-Packs/main/manifest/beta.json\""
+        buildConfigField "String", "MANIFEST_KEYS", "\"\""
         // where crash reports go once the player has agreed; empty means this build has no such option
         buildConfigField "String", "REPORT_URL", "\"${System.getenv("ORION_REPORT_URL") ?: localProps.getProperty("orionReportUrl", "")}\""
-        buildConfigField "String", "MANIFEST_CHANNEL", "\"${System.getenv("ORION_MANIFEST_CHANNEL") ?: localProps.getProperty("orionManifestChannel", "stable")}\""
+        buildConfigField "String", "MANIFEST_CHANNEL", "\"beta\""
     }
     testOptions { unitTests.returnDefaultValues = true }
 
