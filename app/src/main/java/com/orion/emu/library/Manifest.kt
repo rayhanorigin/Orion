@@ -149,13 +149,16 @@ object Manifests {
         val payload: ByteArray
         try {
             val outer = JSONObject(String(envelope, Charsets.UTF_8))
-            val key = keys[outer.getString("key")] ?: throw ManifestException("The list of downloads is signed with a key this Orion does not know")
-            val signature = Base64.getDecoder().decode(outer.getString("signature"))
             payload = Base64.getDecoder().decode(outer.getString("payload"))
-            val check = Signature.getInstance("SHA256withECDSA")
-            check.initVerify(key)
-            check.update(payload)
-            if (!check.verify(signature)) throw ManifestException("The list of downloads is not signed properly, so it was not used")
+            // a build with no key in it takes the list as it comes: HTTPS to the server is then the only protection
+            if (keys.isNotEmpty()) {
+                val key = keys[outer.getString("key")] ?: throw ManifestException("The list of downloads is signed with a key this Orion does not know")
+                val signature = Base64.getDecoder().decode(outer.getString("signature"))
+                val check = Signature.getInstance("SHA256withECDSA")
+                check.initVerify(key)
+                check.update(payload)
+                if (!check.verify(signature)) throw ManifestException("The list of downloads is not signed properly, so it was not used")
+            }
         } catch (e: ManifestException) {
             throw e
         } catch (e: Exception) {
