@@ -87,7 +87,7 @@ fun LibraryScreen(model: LibraryViewModel, host: Host, landscape: Boolean, paddi
     val epicDownloads by com.orion.emu.epic.EpicDownloads.state.collectAsState()
     val gogDownloads by com.orion.emu.gog.GogDownloads.state.collectAsState()
     val steamDownloads by SteamDownloads.state.collectAsState()
-    val shown = remember(all, model.shelf, term, searching, model.show, model.sort, model.installedFirst, model.tag, model.collection, model.collections) {
+    val arranged = remember(all, model.shelf, term, searching, model.show, model.sort, model.installedFirst, model.tag, model.collection, model.collections) {
         val list = LibraryView.arrange(all.orEmpty().filter { !searching || it.name.contains(term.trim(), ignoreCase = true) }, model.show, model.sort, model.installedFirst, model.tag, model.members)
         when (model.shelf) {
             1 -> list.filter { it.info.lastPlayed > 0 }.sortedByDescending { it.info.lastPlayed }
@@ -95,12 +95,47 @@ fun LibraryScreen(model: LibraryViewModel, host: Host, landscape: Boolean, paddi
             else -> list
         }
     }
+    // which GOG or Epic product an installed game is, looked up only when the library or the installs change
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val epicInstalls by com.orion.emu.epic.EpicDownloads.installs(context).collectAsState()
+    val gogInstalls by com.orion.emu.gog.GogDownloads.installs(context).collectAsState()
+    val managed = remember(all, epicInstalls, gogInstalls) {
+        all.orEmpty().filter { it.pending == null }.mapNotNull { game ->
+            com.orion.emu.library.StoreInstalls.of(context, game)?.let { game.id to it.key }
+        }.toMap()
+    }
+    // games being fetched, updated or repaired: true while one is moving, false when it is paused or has failed
+    val downloading = all.orEmpty().mapNotNull { game ->
+        val moving: Boolean? = if (game.pending != null) {
+            storeProgress(game, epicDownloads, gogDownloads, steam = steamDownloads)?.running
+        } else {
+            val key = managed[game.id]
+            val steam = game.steamApp?.let { steamDownloads[it] }?.takeIf { it.unfinished }
+            val epic = epicDownloads[key]?.takeIf { game.store == com.orion.emu.library.Store.EPIC }
+            val gog = gogDownloads[key]?.takeIf { game.store == com.orion.emu.library.Store.GOG }
+            when {
+                steam != null -> steam.running
+                epic != null && (epic.running || epic.step == com.orion.emu.epic.EpicDownload.Step.PAUSED || epic.step == com.orion.emu.epic.EpicDownload.Step.FAILED) -> epic.running
+                gog != null && (gog.running || gog.step == com.orion.emu.gog.GogDownload.Step.PAUSED || gog.step == com.orion.emu.gog.GogDownload.Step.FAILED) -> gog.running
+                else -> null
+            }
+        }
+        moving?.let { game.id to it }
+    }.toMap()
+    // they go on top, the moving ones first; the sort is stable, so everything else keeps its order
+    val shown = remember(arranged, downloading) {
+        arranged.sortedBy { when (downloading[it.id]) { true -> 0; false -> 1; null -> 2 } }
+    }
     // a cover screen has no room for the card above the list
     val smallest = LocalScreenful.current.tiny
     val featured = remember(all, model.shelf, searching, smallest, model.show, model.tag, model.collection) {
         if (model.shelf == 0 && !searching && !smallest && model.show == LibraryShow.ALL && model.tag == null && model.collection == null) all.orEmpty().filter { it.info.lastPlayed > 0 }.maxByOrNull { it.info.lastPlayed } else null
     }
     val grid = rememberLazyGridState()
+    // the grid holds on to the game it showed first, which would leave a new download just out of sight above it
+    LaunchedEffect(downloading.keys) {
+        if (downloading.isNotEmpty() && grid.firstVisibleItemIndex <= downloading.size) grid.scrollToItem(0)
+    }
     val screen = LocalScreenful.current
     val direction = LocalLayoutDirection.current
     val across = screen.width - padding.calculateStartPadding(direction) - padding.calculateEndPadding(direction)
