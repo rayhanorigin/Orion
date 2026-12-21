@@ -993,8 +993,6 @@ class GameLibrary(context: Context) {
             return
         }
         val c = manager.getContainerById(containerId) ?: return
-        val contents = ContentsManager(app).apply { syncContents() }
-        val before = containerValues(c, WineInfo.fromIdentifier(app, contents, c.wineVersion).isArm64EC)
         for ((field, value) in changes) {
             if (value == null) continue
             when (field) {
@@ -1030,26 +1028,6 @@ class GameLibrary(context: Context) {
             }
         }
         c.saveData()
-        carryOver(manager, c.id, before, changes)
-    }
-
-    /** Games with their own copy of a changed value take over the entries they had not changed themselves. */
-    private fun carryOver(manager: ContainerManager, containerId: Int, before: Map<String, String>, changes: Map<String, String?>) {
-        val parted = changes.filter { it.key in Parts.PARTED && it.value != null }
-        if (parted.isEmpty()) return
-        for (shortcut in manager.loadShortcuts()) {
-            if (shortcut.container.id != containerId) continue
-            var changed = false
-            for ((field, after) in parted) {
-                val own = shortcut.getExtra(field, NOT_SET)
-                if (own == NOT_SET || own.isEmpty()) continue
-                val next = Parts.follow(field, own, before.getValue(field), after!!)
-                if (next == own) continue
-                shortcut.putExtra(field, next)
-                changed = true
-            }
-            if (changed) shortcut.saveData()
-        }
     }
 
     /** Takes a picture for the desktops; null when it is none. */
