@@ -22,6 +22,12 @@ import com.orion.emu.i18n.counted
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.rememberCoroutineScope
+import com.orion.emu.library.Cleanup
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.orion.emu.steam.SteamDownloads
@@ -54,7 +60,14 @@ fun SettingsScreen(model: LibraryViewModel, host: Host, landscape: Boolean, padd
     var clearing by remember { mutableStateOf(false) }
     var reporting by remember { mutableStateOf(false) }
     var logRevision by remember { mutableIntStateOf(0) }
+    var cleaning by remember { mutableStateOf(false) }
+    var cleanRevision by remember { mutableIntStateOf(0) }
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    // bytes held by temporary files and by downloaded pictures; null while they are being counted
+    val sizes by produceState<Pair<Long, Long>?>(null, cleanRevision) {
+        value = withContext(Dispatchers.IO) { Cleanup.temporarySize(context) to Cleanup.coversSize(context, model.library.store) }
+    }
     val logs = remember(logRevision) { File(OrionFolder(context).path(), "logs").listFiles { file -> file.isFile }.orEmpty().toList() }
     val version = remember { runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull().orEmpty() }
 
@@ -141,6 +154,14 @@ fun SettingsScreen(model: LibraryViewModel, host: Host, landscape: Boolean, padd
             }
         }
         item {
+            SettingsGroup("Storage", Modifier.widthIn(max = 620.dp)) {
+                SettingRow(
+                    "Clean up", icon = Icons.Trash, onClick = { cleanRevision++; cleaning = true },
+                    detail = "Temporary files and downloaded covers. Games and saves are not touched.",
+                )
+            }
+        }
+        item {
             SettingsGroup("About", Modifier.widthIn(max = 620.dp)) {
                 SettingRow("Orion Emu", detail = "Free software under the GNU GPL, version 3", value = version, trailing = {}, icon = Icons.About)
                 val waiting = model.updateCount
@@ -183,6 +204,45 @@ fun SettingsScreen(model: LibraryViewModel, host: Host, landscape: Boolean, padd
         },
     ) {
         Note("Deleted from the Orion folder: ${counted(logs.size, "log file", "log files")}. Games and saves are not touched.")
+    }
+    if (cleaning) {
+        var temporary by remember { mutableStateOf(true) }
+        var covers by remember { mutableStateOf(false) }
+        // covers are only removed when they can be fetched again
+        val canRefetch = online && model.library.online() && model.coverSearch == null
+        GlassDialog(
+            "Clean up", { cleaning = false },
+            actions = {
+                ButtonRow {
+                    GlassButton("Cancel") { cleaning = false }
+                    GlassButton("Clean", tint = Danger) {
+                        val clearTemporary = temporary
+                        val clearCovers = covers && canRefetch
+                        cleaning = false
+                        scope.launch {
+                            withContext(Dispatchers.IO) {
+                                runCatching { if (clearTemporary) Cleanup.clearTemporary(context) }
+                                runCatching { if (clearCovers) Cleanup.clearCovers(context, model.library.store) }
+                            }
+                            if (clearCovers) model.picturesCleared()
+                            cleanRevision++
+                        }
+                    }
+                }
+            },
+        ) {
+            SettingRow(
+                "Temporary files", icon = Icons.Trash,
+                detail = sizes?.let { StringUtils.formatBytes(it.first) } ?: "Counting…",
+                trailing = { Toggle(temporary) { temporary = it } },
+            )
+            SettingRow(
+                "Downloaded covers", icon = Icons.Globe,
+                detail = if (!canRefetch) "Needs the internet and Find covers online" else sizes?.let { StringUtils.formatBytes(it.second) } ?: "Counting…",
+                trailing = { Toggle(covers && canRefetch) { covers = it } },
+            )
+            Note("Covers are searched for again afterwards, so a match you chose by hand may change. Pictures you picked one by one or added yourself are kept.")
+        }
     }
     if (credits) GlassDialog("Credits and licences", { credits = false }) {
         CREDITS.forEach { (name, text) -> SettingRow(name, detail = text, trailing = {}) }
