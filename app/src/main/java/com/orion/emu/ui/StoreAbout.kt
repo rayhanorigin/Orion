@@ -83,15 +83,16 @@ private fun epicReply(context: Context, id: String): String {
     return session.api(EpicCatalog.bulkUrl(item.namespace, listOf(item.catalogItemId)))
 }
 
-/** Reads the store's page for a game; the answer is kept for a week, and for longer when the store cannot be reached. */
-private fun load(context: Context, store: String, id: String): About? {
+/** Reads the store's page for a game; the answer is kept for a week. Without [network] only what is kept is used, of any age. */
+private fun load(context: Context, store: String, id: String, network: Boolean = true): About? {
     val kept = File(context.cacheDir, "about/$store-$id.json")
     fun parse(body: String) = runCatching {
         when (store) { Store.STEAM -> steamAbout(id, body); Store.GOG -> gogAbout(body); else -> epicAbout(body) }
     }.getOrNull()
     fun old() = runCatching { parse(kept.readText()) }.getOrNull()
-    if (kept.isFile && System.currentTimeMillis() - kept.lastModified() < 7 * 86_400_000L) old()?.let { return it }
-    val address = if (store == Store.STEAM) "https://store.steampowered.com/api/appdetails?l=english&appids=$id"
+    if (!network || (kept.isFile && System.currentTimeMillis() - kept.lastModified() < 7 * 86_400_000L)) return old()
+    // only the parts that are shown: the whole answer is several times as large, and slower to arrive
+    val address = if (store == Store.STEAM) "https://store.steampowered.com/api/appdetails?l=english&filters=basic,screenshots&appids=$id"
     else "https://api.gog.com/v2/games/$id?locale=en-US"
     val body = runCatching {
         if (store == Store.EPIC) return@runCatching epicReply(context, id)
@@ -106,10 +107,11 @@ private fun load(context: Context, store: String, id: String): About? {
 }
 
 /** The Steam game of exactly this title, for a store that says too little about its own; null when there is none. */
-private fun steamTwin(context: Context, title: String): String? {
+private fun steamTwin(context: Context, title: String, network: Boolean = true): String? {
     fun bare(text: String) = text.lowercase().filter { it.isLetterOrDigit() }
     val kept = File(context.cacheDir, "about/twin-${bare(title).take(80)}")
     if (kept.isFile) return kept.readText().ifEmpty { null }
+    if (!network) return null
     return runCatching {
         val term = java.net.URLEncoder.encode(title.filter { it != '\u2122' && it != '\u00AE' }, "UTF-8")
         val link = URL("https://store.steampowered.com/api/storesearch/?l=english&cc=US&term=$term").openConnection() as HttpURLConnection
@@ -124,6 +126,21 @@ private fun steamTwin(context: Context, title: String): String? {
     }.getOrNull()
 }
 
+/** The page of a game, from what is kept or, with [network], from the store; Epic and GOG fall back to the same title on Steam. */
+private fun resolve(context: Context, store: String, id: String, title: String, network: Boolean): About? {
+    val own = load(context, store, id, network)
+    if (store == Store.STEAM || !own?.text.isNullOrEmpty()) return own
+    return steamTwin(context, title, network)?.let { load(context, Store.STEAM, it, network) } ?: own
+}
+
+/** Whether what is kept is complete and recent enough that the store need not be asked again. */
+private fun settled(context: Context, store: String, id: String, found: About?): Boolean {
+    val kept = File(context.cacheDir, "about/$store-$id.json")
+    return found != null && found.text.isNotEmpty() && kept.isFile && System.currentTimeMillis() - kept.lastModified() < 7 * 86_400_000L
+}
+
+private class Loaded(val about: About?, val done: Boolean)
+
 /** The store's description and pictures, and for Steam and GOG the PC requirements. */
 @Composable
 internal fun StoreAbout(game: Game) {
@@ -136,16 +153,29 @@ internal fun StoreAbout(game: Game) {
     val epic = if (game.store != Store.EPIC) null else storeKey(game) ?: remember(game.program) { StoreInstalls.of(context, game)?.key }
     val store = if (steam != null) Store.STEAM else if (gog != null) Store.GOG else Store.EPIC
     val id = steam ?: gog ?: epic ?: return
-    val about by produceState<About?>(null, store, id) {
-        value = null
-        value = withContext(Dispatchers.IO) {
-            val app = context.applicationContext
-            val own = load(app, store, id)
-            if (store == Store.STEAM || !own?.text.isNullOrEmpty()) own
-            else steamTwin(app, game.name)?.let { load(app, Store.STEAM, it) } ?: own
+    val state by produceState(Loaded(null, false), store, id) {
+        value = Loaded(null, false)
+        val app = context.applicationContext
+        // what is kept is shown at once; the store is asked afterwards, and only when that is missing, thin or old
+        val kept = withContext(Dispatchers.IO) { resolve(app, store, id, game.name, false) }
+        value = Loaded(kept, false)
+        if (withContext(Dispatchers.IO) { settled(app, store, id, kept) }) {
+            value = Loaded(kept, true)
+        } else {
+            val fresh = withContext(Dispatchers.IO) { resolve(app, store, id, game.name, true) }
+            value = Loaded(fresh ?: kept, true)
         }
     }
-    val page = about ?: return
+    val page = state.about
+    if (page == null) {
+        if (state.done) return
+        // a place for it from the start, so that the page does not jump when it arrives
+        Spacer(Modifier.height(10.dp))
+        SettingsGroup("About") {
+            Text("Loading details…", Modifier.fillMaxWidth().padding(16.dp), color = InkSoft, style = MaterialTheme.typography.bodySmall)
+        }
+        return
+    }
     var more by remember(id) { mutableStateOf(false) }
     var needs by remember(id) { mutableStateOf(false) }
     var open by remember(id) { mutableStateOf<String?>(null) }
