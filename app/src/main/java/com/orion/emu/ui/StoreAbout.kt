@@ -139,7 +139,7 @@ private fun settled(context: Context, store: String, id: String, found: About?):
     return found != null && found.text.isNotEmpty() && kept.isFile && System.currentTimeMillis() - kept.lastModified() < 7 * 86_400_000L
 }
 
-private class Loaded(val about: About?, val done: Boolean)
+private class AboutState(val about: About?, val done: Boolean)
 
 /** The store's description and pictures, and for Steam and GOG the PC requirements. */
 @Composable
@@ -153,17 +153,17 @@ internal fun StoreAbout(game: Game) {
     val epic = if (game.store != Store.EPIC) null else storeKey(game) ?: remember(game.program) { StoreInstalls.of(context, game)?.key }
     val store = if (steam != null) Store.STEAM else if (gog != null) Store.GOG else Store.EPIC
     val id = steam ?: gog ?: epic ?: return
-    val state by produceState(Loaded(null, false), store, id) {
-        value = Loaded(null, false)
+    val state by produceState(AboutState(null, false), store, id) {
+        value = AboutState(null, false)
         val app = context.applicationContext
         // what is kept is shown at once; the store is asked afterwards, and only when that is missing, thin or old
         val kept = withContext(Dispatchers.IO) { resolve(app, store, id, game.name, false) }
-        value = Loaded(kept, false)
+        value = AboutState(kept, false)
         if (withContext(Dispatchers.IO) { settled(app, store, id, kept) }) {
-            value = Loaded(kept, true)
+            value = AboutState(kept, true)
         } else {
             val fresh = withContext(Dispatchers.IO) { resolve(app, store, id, game.name, true) }
-            value = Loaded(fresh ?: kept, true)
+            value = AboutState(fresh ?: kept, true)
         }
     }
     val page = state.about
