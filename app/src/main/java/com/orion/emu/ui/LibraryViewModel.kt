@@ -1022,7 +1022,7 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
             }
             // the games the accounts own and the phone does not hold sit among the others, with the same pictures and page
             val waiting = if (!system) emptyList() else withContext(Dispatchers.IO) {
-                val all = runCatching { ownedGames(installed) }.getOrDefault(emptyList())
+                val all = runCatching { ownedGames(installed) }.onFailure { Log.e(TAG, "The owned games could not be listed", it) }.getOrDefault(emptyList())
                 owned = all.associateBy { it.id }
                 // Steam's list says what each game takes, before anyone asks
                 val known = all.mapNotNull { o -> o.size?.let { o.id to it } }.toMap()
@@ -1070,17 +1070,25 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
         // a finished install hides its game only while a card holds its program: after a container was deleted or the card removed the files
         // are still there, and the game is listed again to install, which takes them over as they are
         val withCard = installed.mapNotNull { com.orion.emu.library.StoreInstalls.of(app, it) }.map { it.store to it.key }.toSet()
-        val epic = if (epicSession.name() == null) emptyList() else com.orion.emu.epic.EpicLibrary(app, epicSession).cached()
-            .filter { !(epicInstalls[it.id]?.finished == true && (Store.EPIC to it.id) in withCard) }.map { OwnedGame(Store.EPIC, it.id, it.title ?: it.id, it.tall, it.wide) }
-        val gog = if (gogSession.name() == null) emptyList() else com.orion.emu.gog.GogLibrary(app, gogSession).cached()
-            .filter { !(gogInstalls[it.id]?.finished == true && (Store.GOG to it.id) in withCard) }.map { OwnedGame(Store.GOG, it.id, it.title, it.cover ?: it.image, it.background) }
+        // each store on its own: one that fails to read must not take the games of the others, or the one just deleted, out of the list
+        fun <T> each(store: String, read: () -> List<T>): List<T> = runCatching(read).onFailure { Log.e(TAG, "$store's games could not be listed", it) }.getOrDefault(emptyList())
+        val epic = each(Store.EPIC) {
+            if (epicSession.name() == null) emptyList() else com.orion.emu.epic.EpicLibrary(app, epicSession).cached()
+                .filter { !(epicInstalls[it.id]?.finished == true && (Store.EPIC to it.id) in withCard) }.map { OwnedGame(Store.EPIC, it.id, it.title ?: it.id, it.tall, it.wide) }
+        }
+        val gog = each(Store.GOG) {
+            if (gogSession.name() == null) emptyList() else com.orion.emu.gog.GogLibrary(app, gogSession).cached()
+                .filter { !(gogInstalls[it.id]?.finished == true && (Store.GOG to it.id) in withCard) }.map { OwnedGame(Store.GOG, it.id, it.title, it.cover ?: it.image, it.background) }
+        }
         // Steam: the owned games, less those with a card and those that have been installed (or are being)
-        val steam = if (SteamAccount(app).name() == null) emptyList() else {
-            val library = SteamLibrary(app)
-            // a game being fetched stays among the games to install until it has its card, so that its tile shows how far it is
-            val fetching = SteamDownloads.state.value.filterValues { it.unfinished }.keys
-            val have = installed.mapNotNull { it.steamApp }.toSet() + (library.installed().keys - fetching)
-            library.cached().filter { it.playable && it.id !in have }.map { OwnedGame(Store.STEAM, it.id.toString(), it.name, size = it.diskBytes()) }
+        val steam = each(Store.STEAM) {
+            if (SteamAccount(app).name() == null) emptyList() else {
+                val library = SteamLibrary(app)
+                // a game being fetched stays among the games to install until it has its card, so that its tile shows how far it is
+                val fetching = SteamDownloads.state.value.filterValues { it.unfinished }.keys
+                val have = installed.mapNotNull { it.steamApp }.toSet() + (library.installed().keys - fetching)
+                library.cached().filter { it.playable && it.id !in have }.map { OwnedGame(Store.STEAM, it.id.toString(), it.name, size = it.diskBytes()) }
+            }
         }
         return steam + epic + gog
     }
