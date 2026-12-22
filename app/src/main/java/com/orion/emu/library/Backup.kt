@@ -40,7 +40,7 @@ object Backup {
     /** Container settings that name a version of a component: those may not be on the phone after a reinstall, so a restored container takes the current ones. */
     private val VERSIONED = setOf("id", "name", "wineVersion", "box64Version", "fexcoreVersion", "dxwrapper", "dxwrapperConfig", "extraData")
 
-    class Summary(val created: Long, val appVersion: String, val containers: Int, val games: Int)
+    class Summary(val created: Long, val appVersion: String, val containers: Int, val games: Int, val parts: Set<Part> = Part.values().toSet())
 
     class Report(
         var containersMade: Int = 0, var containersKept: Int = 0, var gamesAdded: Int = 0, var gamesMissing: Int = 0,
@@ -97,7 +97,16 @@ object Backup {
     fun summary(entries: Map<String, ByteArray>): Summary? = runCatching {
         val m = JSONObject(String(entries.getValue("manifest.json")))
         if (m.getInt("format") > FORMAT) return null
-        Summary(m.getLong("created"), m.optString("app"), m.getJSONArray("containers").length(), m.getJSONArray("games").length())
+        val games = m.getJSONArray("games").length()
+        val containers = m.getJSONArray("containers").length()
+        // only what the zip really holds can be chosen on restoring
+        val parts = buildSet {
+            if (games > 0 || entries.keys.any { it.startsWith("library/") || it.endsWith(".desktop") }) add(Part.GAMES)
+            if (containers > 0) add(Part.CONTAINERS)
+            if (entries.keys.any { it.startsWith("settings/") }) add(Part.SETTINGS)
+            if (entries.keys.any { it.startsWith("profiles/") }) add(Part.CONTROLS)
+        }
+        Summary(m.getLong("created"), m.optString("app"), containers, games, parts)
     }.getOrNull()
 
     // ---- settings (pure) ----
@@ -194,7 +203,9 @@ object Backup {
             }
         }
         val library = File(app.filesDir, "library")
-        library.listFiles { f -> f.isDirectory }.orEmpty().forEach { dir ->
+        // only games that are on the phone: the pictures and details kept for the store games still to install are fetched again anyway
+        val onPhone = runCatching { GameLibrary(app).games().map { it.id }.toSet() }.getOrNull()
+        library.listFiles { f -> f.isDirectory && (onPhone == null || f.name in onPhone) }.orEmpty().forEach { dir ->
             if (!dir.name.all { it.isLetterOrDigit() || it == '-' }) return@forEach
             dir.listFiles { f -> f.isFile && f.length() <= 8L shl 20 }.orEmpty().forEach { f ->
                 if (safeName(f.name)) entries["library/${dir.name}/${f.name}"] = f.readBytes()

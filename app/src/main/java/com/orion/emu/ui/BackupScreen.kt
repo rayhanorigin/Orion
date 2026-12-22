@@ -41,8 +41,8 @@ import kotlinx.coroutines.withContext
 
 /** A switch for each kind of thing a backup holds. */
 @Composable
-private fun PartRows(on: Set<Backup.Part>, change: (Set<Backup.Part>) -> Unit) {
-    Backup.Part.values().forEach { part ->
+private fun PartRows(on: Set<Backup.Part>, offered: Set<Backup.Part>? = null, change: (Set<Backup.Part>) -> Unit) {
+    Backup.Part.values().filter { offered == null || it in offered }.forEach { part ->
         SettingRow(
             part.title, value = if (part in on) "On" else "Off", icon = Icons.Save,
             detail = if (part == Backup.Part.GAMES) "Their containers come with them" else null,
@@ -111,7 +111,7 @@ fun BackupScreen(model: LibraryViewModel, host: Host) {
                             summary?.let { DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(it.created)) } ?: file.name,
                             icon = Icons.Clock,
                             detail = if (summary == null) "Not readable" else "${counted(summary.containers, "container", "containers")} · ${counted(summary.games, "game", "games")} · ${com.orion.emu.core.StringUtils.formatBytes(file.length())}",
-                            onClick = if (summary != null && working == null) ({ bring = Backup.Part.values().toSet(); chosen = file }) else null,
+                            onClick = if (summary != null && working == null) ({ bring = summary.parts; chosen = file }) else null,
                         )
                     }
                 }
@@ -134,7 +134,7 @@ fun BackupScreen(model: LibraryViewModel, host: Host) {
                 Modifier.padding(horizontal = 8.dp, vertical = 4.dp), color = InkSoft, style = MaterialTheme.typography.bodyMedium,
             )
             Spacer(Modifier.height(14.dp))
-            PartRows(bring) { bring = it }
+            PartRows(bring, summary?.parts) { bring = it }
             Spacer(Modifier.height(14.dp))
             ButtonRow {
                 GlassButton("Cancel") { chosen = null }
