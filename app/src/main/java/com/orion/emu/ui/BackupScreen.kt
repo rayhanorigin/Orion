@@ -39,14 +39,28 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** A switch for each kind of thing a backup holds. */
+/** A switch for each kind of thing a backup holds. A whole container can only follow the games, so its switch shows once they are on. */
 @Composable
-private fun PartRows(on: Set<Backup.Part>, offered: Set<Backup.Part>? = null, change: (Set<Backup.Part>) -> Unit) {
-    Backup.Part.values().filter { offered == null || it in offered }.forEach { part ->
+private fun PartRows(on: Set<Backup.Part>, offered: Set<Backup.Part>? = null, restoring: Boolean = false, change: (Set<Backup.Part>) -> Unit) {
+    Backup.Part.values().filter { (offered == null || it in offered) && (it != Backup.Part.CONTAINER_FILES || Backup.Part.GAMES in on) }.forEach { part ->
         SettingRow(
-            part.title, value = if (part in on) "On" else "Off", icon = Icons.Save,
-            detail = if (part == Backup.Part.GAMES) "Their containers come with them" else null,
-            onClick = { change(if (part in on) on - part else on + part) },
+            when {
+                part == Backup.Part.CONTAINER_FILES && restoring -> "Restore container as well"
+                else -> part.title
+            },
+            value = if (part in on) "On" else "Off", icon = Icons.Save,
+            detail = when (part) {
+                Backup.Part.GAMES -> "Their containers come with them"
+                Backup.Part.CONTAINER_FILES ->
+                    if (restoring) "Fills only containers that Orion makes again, never one that is already on the phone"
+                    else "The whole container with everything in it. It can be many gigabytes and take a long time"
+                else -> null
+            },
+            onClick = {
+                val next = if (part in on) on - part else on + part
+                // the container's files belong to the games: without them there is nothing to take them for
+                change(if (part == Backup.Part.GAMES && part in on) next - Backup.Part.CONTAINER_FILES else next)
+            },
         )
     }
 }
@@ -60,7 +74,7 @@ fun BackupScreen(model: LibraryViewModel, host: Host) {
     var working by remember { mutableStateOf<String?>(null) }
     var chosen by remember { mutableStateOf<File?>(null) }
     var deleting by remember { mutableStateOf<File?>(null) }
-    var keep by remember { mutableStateOf(Backup.Part.values().toSet()) }
+    var keep by remember { mutableStateOf(Backup.DEFAULT_PARTS) }
     var bring by remember { mutableStateOf(Backup.Part.values().toSet()) }
     val found = remember(revision, model.fileAccess) {
         Backup.list(context).map { it to Backup.summaryOf(it) }
@@ -86,7 +100,7 @@ fun BackupScreen(model: LibraryViewModel, host: Host) {
                         onClick = { host.requestFileAccess() },
                     ) else SettingRow(
                         if (working == "backup") "Backing up…" else "Back up now", icon = Icons.Save,
-                        detail = if (keep.isEmpty()) "Choose at least one thing above" else "Saves what is switched on above",
+                        detail = if (keep.isEmpty()) "Choose at least one thing above" else if (Backup.Part.CONTAINER_FILES in keep) "Whole containers are large, so this can take a long time" else "Saves what is switched on above",
                         onClick = if (working != null || keep.isEmpty()) null else ({
                             working = "backup"
                             scope.launch {
@@ -134,7 +148,7 @@ fun BackupScreen(model: LibraryViewModel, host: Host) {
                 Modifier.padding(horizontal = 8.dp, vertical = 4.dp), color = InkSoft, style = MaterialTheme.typography.bodyMedium,
             )
             Spacer(Modifier.height(14.dp))
-            PartRows(bring, summary?.parts) { bring = it }
+            PartRows(bring, summary?.parts, restoring = true) { bring = it }
             Spacer(Modifier.height(14.dp))
             ButtonRow {
                 GlassButton("Cancel") { chosen = null }
@@ -155,10 +169,12 @@ fun BackupScreen(model: LibraryViewModel, host: Host) {
                                         counted(r.gamesAdded, "game", "games").takeIf { r.gamesAdded > 0 },
                                         "settings".takeIf { r.settings > 0 },
                                         "controls".takeIf { r.profiles > 0 },
+                                        counted(r.containerFiles, "container file", "container files").takeIf { r.containerFiles > 0 },
                                     ).filterNotNull().map { Tr.t(it) }.joinToString(", ").ifEmpty { Tr.t("nothing was missing") }
                                     val line = Tr.t("Restored: {1}")
                                     append(line.replace("{1}", restored))
                                     if (r.gamesMissing > 0) append(". ", Tr.t("${counted(r.gamesMissing, "game", "games")} not on the phone any more"))
+                                    if (r.containersNotOverwritten > 0) append(". ", Tr.t("${counted(r.containersNotOverwritten, "container", "containers")} already on the phone, so their files were left as they are"))
                                     if (r.steamLeft > 0) append(". ", Tr.t("Steam games come back after you sign in to Steam"))
                                 }
                             },

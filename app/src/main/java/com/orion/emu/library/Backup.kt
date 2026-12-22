@@ -44,7 +44,7 @@ object Backup {
 
     class Report(
         var containersMade: Int = 0, var containersKept: Int = 0, var gamesAdded: Int = 0, var gamesMissing: Int = 0,
-        var steamLeft: Int = 0, var settings: Int = 0, var profiles: Int = 0,
+        var steamLeft: Int = 0, var settings: Int = 0, var profiles: Int = 0, var containerFiles: Int = 0, var containersNotOverwritten: Int = 0,
     )
 
     // ---- the zip itself (pure) ----
@@ -163,7 +163,80 @@ object Backup {
 
     /** The kinds of thing a backup holds, each of which can be left out. */
     enum class Part(val title: String) {
-        GAMES("Games and shortcuts"), CONTAINERS("Container settings"), SETTINGS("Orion's settings"), CONTROLS("Controls")
+        GAMES("Games and shortcuts"), CONTAINER_FILES("Backup container as well"), CONTAINERS("Container settings"), SETTINGS("Orion's settings"), CONTROLS("Controls")
+    }
+
+    /** What a new backup holds unless told otherwise: whole containers can be many gigabytes, so they are only taken when asked for. */
+    val DEFAULT_PARTS: Set<Part> = Part.values().toSet() - Part.CONTAINER_FILES
+
+    // ---- whole containers ----
+    // A container is thousands of files and often more than a gigabyte, so it does not go through the in-memory zip above: each one is
+    // streamed into a zip of its own that sits next to the backup, named after it.
+
+    private fun companionBase(file: File) = "Orion-container-" + file.name.removePrefix("Orion-backup-").removeSuffix(".zip")
+
+    /** The zips of whole containers that belong to [file], one for each container. */
+    fun companions(file: File): List<File> =
+        file.parentFile?.listFiles { f -> f.isFile && f.name.startsWith(companionBase(file) + "__") && f.name.endsWith(".zip") }.orEmpty().sortedBy { it.name }
+
+    private fun isLink(file: File) = java.nio.file.Files.isSymbolicLink(file.toPath())
+
+    /** Streams everything in a container's folder into [target]. Links are left out (a zip cannot hold them); the container's settings are in the backup itself. */
+    private fun writeContainer(container: com.orion.emu.container.Container, target: File) {
+        val root = container.rootDir
+        val part = File(target.parentFile, target.name + ".part")
+        try {
+            ZipOutputStream(part.outputStream().buffered(256 * 1024)).use { zip ->
+                // quick rather than small: it is already a lot of data, and a long wait is what a person notices
+                zip.setLevel(1)
+                val buffer = ByteArray(128 * 1024)
+                root.walkTopDown().onEnter { !isLink(it) }.forEach { file ->
+                    if (!file.isFile || isLink(file) || file == container.configFile) return@forEach
+                    val name = file.relativeTo(root).invariantSeparatorsPath
+                    if (!safeName(name)) return@forEach
+                    // a file that is being written or has gone is skipped, not the whole backup
+                    runCatching {
+                        file.inputStream().use { input ->
+                            zip.putNextEntry(ZipEntry(name))
+                            while (true) {
+                                val n = input.read(buffer)
+                                if (n < 0) break
+                                zip.write(buffer, 0, n)
+                            }
+                            zip.closeEntry()
+                        }
+                    }
+                }
+            }
+            if (!part.renameTo(target)) throw IOException("The container could not be saved")
+        } finally {
+            part.delete()
+        }
+    }
+
+    /** Unpacks a container's zip into [container]; a name that would land outside it is not used. Returns the number of files. */
+    private fun readContainer(zipFile: File, container: com.orion.emu.container.Container): Int {
+        val root = container.rootDir.canonicalFile
+        var count = 0
+        ZipInputStream(zipFile.inputStream().buffered(256 * 1024)).use { zip ->
+            val buffer = ByteArray(128 * 1024)
+            while (true) {
+                val entry = zip.nextEntry ?: break
+                if (entry.isDirectory || !safeName(entry.name)) continue
+                val target = File(root, entry.name).canonicalFile
+                if (!target.path.startsWith(root.path + File.separator) || target == container.configFile.canonicalFile) continue
+                target.parentFile?.mkdirs()
+                target.outputStream().use { out ->
+                    while (true) {
+                        val n = zip.read(buffer)
+                        if (n < 0) break
+                        out.write(buffer, 0, n)
+                    }
+                }
+                count++
+            }
+        }
+        return count
     }
 
     /** The entries of [parts]. A shortcut lives in a container, so games bring the containers with them. */
@@ -185,10 +258,14 @@ object Backup {
     fun list(context: Context): List<File> =
         folder(context).listFiles { f -> f.isFile && f.name.endsWith(".zip") && f.name.startsWith("Orion-backup-") }.orEmpty().sortedByDescending { it.name }
 
-    fun summaryOf(file: File): Summary? = runCatching { file.inputStream().use { summary(read(it)) } }.getOrNull()
+    fun summaryOf(file: File): Summary? = runCatching {
+        file.inputStream().use { summary(read(it)) }?.let { s ->
+            if (companions(file).isEmpty()) s else Summary(s.created, s.appVersion, s.containers, s.games, s.parts + Part.CONTAINER_FILES)
+        }
+    }.getOrNull()
 
     /** Collects what a backup holds from the phone. */
-    fun snapshot(context: Context, now: Long = System.currentTimeMillis(), parts: Set<Part> = Part.values().toSet()): Map<String, ByteArray> {
+    fun snapshot(context: Context, now: Long = System.currentTimeMillis(), parts: Set<Part> = DEFAULT_PARTS): Map<String, ByteArray> {
         val app = context.applicationContext
         val entries = LinkedHashMap<String, ByteArray>()
         val containerIds = JSONArray()
@@ -228,7 +305,7 @@ object Backup {
     }
 
     /** Writes a new backup into the Orion folder and returns it. The file is complete or absent. */
-    fun create(context: Context, now: Long = System.currentTimeMillis(), parts: Set<Part> = Part.values().toSet()): File {
+    fun create(context: Context, now: Long = System.currentTimeMillis(), parts: Set<Part> = DEFAULT_PARTS): File {
         val folder = folder(context)
         if (!folder.isDirectory && !folder.mkdirs()) throw IOException("The Orion folder cannot be written. Allow Orion to manage files in its settings.")
         val stamp = SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(Date(now))
@@ -238,8 +315,18 @@ object Backup {
         val part = File(folder, file.name + ".part")
         part.outputStream().use { write(it, snapshot(context, now, parts)) }
         if (!part.renameTo(file)) throw IOException("The backup could not be saved")
+        // whole containers, when asked for: they belong to the games, so without games there is nothing to take them for
+        if (Part.CONTAINER_FILES in parts && Part.GAMES in parts) {
+            for (container in ContainerManager(context.applicationContext).containers) {
+                try {
+                    writeContainer(container, File(folder, "${companionBase(file)}__${container.id}.zip"))
+                } catch (e: IOException) {
+                    throw IOException("The backup is saved, but container ${container.name} could not be: ${e.message}")
+                }
+            }
+        }
         // five backups are kept, so that the folder does not grow without end
-        list(context).drop(5).forEach { it.delete() }
+        list(context).drop(5).forEach { old -> companions(old).forEach { it.delete() }; old.delete() }
         return file
     }
 
@@ -284,6 +371,8 @@ object Backup {
         // containers
         val savedIds = entries.keys.mapNotNull { Regex("""containers/(\d+)/config\.json""").matchEntire(it)?.groupValues?.get(1)?.toIntOrNull() }.sorted()
         val mapped = HashMap<Int, com.orion.emu.container.Container>()
+        // the containers made by this restore: only those are filled from a whole-container zip, so that a container already on the phone is never overwritten
+        val made = HashSet<Int>()
         for (id in savedIds) {
             val saved = runCatching { JSONObject(String(entries.getValue("containers/$id/config.json"))) }.getOrNull() ?: continue
             val name = saved.optString("name").ifBlank { "Container-$id" }
@@ -296,17 +385,18 @@ object Backup {
                 report.containersKept++
                 continue
             }
-            val made = try {
+            val created = try {
                 games.resolve(ContainerChoice.New(name, saved.optString("wineVersion").ifBlank { null }))
             } catch (e: Exception) {
                 // the Wine it was made with is not on the phone: the current one is used
                 runCatching { games.resolve(ContainerChoice.New(name)) }.getOrNull()
             } ?: continue
             runCatching {
-                made.loadData(containerOverlay(saved).put("wineVersion", made.wineVersion).put("name", made.name))
-                made.saveData()
+                created.loadData(containerOverlay(saved).put("wineVersion", created.wineVersion).put("name", created.name))
+                created.saveData()
             }
-            mapped[id] = made
+            mapped[id] = created
+            made += id
             report.containersMade++
         }
 
@@ -331,6 +421,15 @@ object Backup {
                 if (entry.startsWith("library/$uuid/")) File(libraryRoot, uuid).resolve(entry.removePrefix("library/$uuid/")).also { if (!it.exists()) it.writeBytes(data) }
             }
             report.gamesAdded++
+        }
+
+        // whole containers, last: what they hold may already be there from the steps above, and theirs is the fuller copy
+        if (Part.CONTAINER_FILES in parts) {
+            for (zip in companions(file)) {
+                val id = Regex("__(\\d+)\\.zip$").find(zip.name)?.groupValues?.get(1)?.toIntOrNull() ?: continue
+                val container = mapped[id] ?: continue
+                if (id in made) report.containerFiles += readContainer(zip, container) else report.containersNotOverwritten++
+            }
         }
         return report
     }
